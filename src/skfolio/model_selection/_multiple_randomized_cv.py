@@ -210,6 +210,7 @@ class MultipleRandomizedCV:
         self.asset_subset_size = asset_subset_size
         self.window_size = window_size
         self.random_state = random_state
+        self._n_splits: int | None = None
 
     def split(
         self, X: ArrayLike, y: None = None
@@ -287,7 +288,9 @@ class MultipleRandomizedCV:
             )
             asset_indices.sort(axis=1)
 
-        self._path_ids = []
+        path_ids: list[int] = []
+        self._path_ids = path_ids
+        self._n_splits = None
         for i in range(self.n_subsamples):
             if self.window_size is None:
                 start_obs = 0
@@ -301,12 +304,16 @@ class MultipleRandomizedCV:
                 X_sample, _ = safe_split(X, indices=obs_indices, axis=0)
 
             for train_indices, test_indices in self.walk_forward.split(X_sample):
-                self._path_ids.append(i)
+                path_ids.append(i)
                 yield (
                     train_indices + start_obs,
                     test_indices + start_obs,
                     asset_indices[i, :],
                 )
+
+        # An older iterator can finish after a new split has started.
+        if self._path_ids is path_ids:
+            self._n_splits = len(path_ids)
 
     def get_n_splits(
         self,
@@ -317,16 +324,16 @@ class MultipleRandomizedCV:
         """Return the number of splitting iterations in the cross-validator.
 
         When combining a frequency-based walk-forward with `window_size`, the exact
-        count depends on the random time slices drawn during `split`, so `split` must
-        be called first. In all other cases the count is computed directly from the
-        parameters and `X`.
+        count depends on the random time slices, so the iterator returned by
+        :meth:`split` must be exhausted first. Otherwise, the count can be
+        computed from the parameters and `X` while iterating.
 
         Parameters
         ----------
         X : array-like of shape (n_observations, n_assets)
             Price returns of the assets. Required when the count can be pre-computed
             (i.e. `window_size` is `None` or the inner walk-forward has no frequency).
-            Ignored after :meth:`split` has been called.
+            Ignored once the most recent :meth:`split` iterator has been exhausted.
 
         y : None
             Always ignored, exists for compatibility.
@@ -339,14 +346,14 @@ class MultipleRandomizedCV:
         n_splits : int
             Number of splitting iterations in the cross-validator.
         """
-        if hasattr(self, "_path_ids"):
-            return len(self._path_ids)
+        if self._n_splits is not None:
+            return self._n_splits
 
         if self.window_size is not None and self.walk_forward.freq is not None:
             raise ValueError(
                 "When combining a frequency-based walk-forward with "
                 "`window_size`, the exact number of splits depends on the "
-                "random time slices. Call `split(X)` first."
+                "random time slices. Exhaust the `split(X)` iterator first."
             )
 
         if X is None:

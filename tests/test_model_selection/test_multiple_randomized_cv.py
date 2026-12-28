@@ -99,10 +99,35 @@ def test_get_n_splits_no_window_size():
     )
     # pre-split: analytical
     assert cv.get_n_splits(X) == 3 * wf.get_n_splits(X)
-    # post-split: exact from _path_ids
+    # A lazy or interrupted split must not replace the total with a prefix.
+    partial = cv.split(X)
+    next(partial)
+    assert cv.get_n_splits(X) == 3 * wf.get_n_splits(X)
+    partial.close()
+    assert cv.get_n_splits(X) == 3 * wf.get_n_splits(X)
     splits = list(cv.split(X))
     assert cv.get_n_splits(X) == len(splits)
     assert cv.get_n_splits() == len(splits)
+
+
+@pytest.mark.parametrize("finish_current_first", [False, True])
+def test_get_n_splits_interleaved(finish_current_first):
+    X = np.arange(24).reshape(8, 3)
+    cv = MultipleRandomizedCV(
+        walk_forward=WalkForward(test_size=1, train_size=2),
+        n_subsamples=2,
+        asset_subset_size=2,
+        random_state=0,
+    )
+    older = cv.split(X)
+    next(older)
+    current = cv.split(X[:5])
+    next(current)
+    for iterator in (current, older) if finish_current_first else (older, current):
+        list(iterator)
+
+    assert cv.get_n_splits() == 6
+    np.testing.assert_array_equal(cv.get_path_ids(), [0, 0, 0, 1, 1, 1])
 
 
 def test_get_n_splits_with_window_size_no_freq():
@@ -158,6 +183,19 @@ def test_get_n_splits_freq_with_window_size(X):
     splits = list(cv.split(X))
     assert cv.get_n_splits() == len(splits)
     assert cv.get_n_splits() == 305
+
+    # Only exhaustion of the current iterator establishes its new total.
+    older = cv.split(X)
+    next(older)
+    current = cv.split(X)
+    next(current)
+    list(older)
+    np.testing.assert_array_equal(cv.get_path_ids(), [0])
+    with pytest.raises(ValueError, match="random time slices"):
+        cv.get_n_splits(X)
+    current.close()
+    with pytest.raises(ValueError, match="random time slices"):
+        cv.get_n_splits()
 
 
 def test_get_n_splits_x_none():
